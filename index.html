@@ -504,6 +504,7 @@ function ensureEl(c){
 function syncEls(){
   for(const [id, e] of els){ if(!byId(id)){ e.el.pause(); e.g.disconnect(); e.el.removeAttribute('src'); e.el.load(); e.el.remove(); els.delete(id); } }
 }
+function clipGain(c, t){ return c.volume * fadeF(c, t); }
 function fadeF(c, t){
   const l = t - c.start; let f = 1;
   if(c.fadeIn > 0) f = Math.min(f, l / c.fadeIn);
@@ -539,7 +540,7 @@ function syncMedia(){
       const exp = c.in + (S.t - c.start) * c.speed;
       if(v.playbackRate !== c.speed) v.playbackRate = c.speed;
       const muted = S.tracks[c.track].mute;
-      e.g.gain.setTargetAtTime(muted ? 0 : c.volume * fadeF(c, S.t), now, 0.015);
+      e.g.gain.setTargetAtTime(muted ? 0 : clipGain(c, S.t), now, 0.015);
       if(S.playing){
         if(v.paused){ if(Math.abs(v.currentTime - exp) > 0.06) v.currentTime = exp; v.play().catch(()=>{}); }
         else if(Math.abs(v.currentTime - exp) > 0.3) v.currentTime = exp;
@@ -558,6 +559,7 @@ function syncMedia(){
 /* ---------- rendering the frame ---------- */
 const cv = $('#cv'), g = cv.getContext('2d');
 const bounds = new Map();
+let frameOverride = null; // export: decoded frames to draw instead of the <video> elements
 function resizeCanvas(){
   const r = S.res, map = { '16:9':[r*16/9, r], '9:16':[r, r*16/9], '1:1':[r, r], '4:5':[r, r*5/4] };
   const [w, h] = map[S.aspect]; cv.width = Math.round(w/2)*2; cv.height = Math.round(h/2)*2;
@@ -571,7 +573,11 @@ function drawVisual(c){
   const m = S.media.get(c.mediaId); if(!m) return;
   let src, sw, sh;
   if(c.type === 'image'){ src = m.img; sw = m.w; sh = m.h; }
-  else { const e = els.get(c.id); if(!e || e.el.readyState < 2) return; src = e.el; sw = src.videoWidth; sh = src.videoHeight; }
+  else {
+    const ov = frameOverride && frameOverride.get(c.id);
+    if(ov){ src = ov; sw = ov.width; sh = ov.height; }
+    else { const e = els.get(c.id); if(!e || e.el.readyState < 2) return; src = e.el; sw = src.videoWidth; sh = src.videoHeight; }
+  }
   if(!src || !sw || !sh) return;
   const W = cv.width, H = cv.height, p = clamp((S.t - c.start) / c.dur, 0, 1), fade = fadeF(c, S.t);
   const k = c.anim === 'zoomIn' ? 1 + 0.15*p : c.anim === 'zoomOut' ? 1.15 - 0.15*p : 1;
@@ -664,7 +670,8 @@ function frame(now){
     if(exporting && exp){ const p = clamp((S.t - exp.start) / (exp.end - exp.start), 0, 1); const b = $('#expBar'); if(b) b.style.width = (p*100).toFixed(1) + '%'; const tx = $('#expPct'); if(tx) tx.textContent = `${Math.round(p*100)}% · ${fmt(S.t - exp.start)} of ${fmt(exp.end - exp.start)}`; }
     followPlayhead();
   }
-  syncMedia(); draw(); placePlayhead();
+  if(!offline){ syncMedia(); draw(); }
+  placePlayhead();
   $('#tcNow').textContent = fmt(S.t);
   $('#emptyMsg').style.display = S.clips.length ? 'none' : 'flex';
   requestAnimationFrame(frame);
@@ -1487,7 +1494,7 @@ function aiEdit(c){
 })();
 
 /* ---------- export ---------- */
-let exporting = false, exp = null, dlCapP = null;
+let exporting = false, offline = false, exp = null, dlCapP = null;
 function getDownloads(){
   if(!dlCapP) dlCapP = (window.claude && typeof window.claude.use === 'function') ? window.claude.use('downloads').catch(() => null) : Promise.resolve(null);
   return dlCapP;
@@ -1497,24 +1504,35 @@ function pickMime(){
   const list = ['video/mp4;codecs=avc1.42E01F,mp4a.40.2', 'video/mp4;codecs=avc1,mp4a', 'video/mp4', 'video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm'];
   return list.find(t => { try { return MediaRecorder.isTypeSupported(t); } catch(e){ return false; } }) || '';
 }
-function openExport(){
+async function openExport(){
   if(!S.clips.length){ toast('Add some clips to the timeline first'); return; }
-  if(!window.MediaRecorder || !cv.captureStream){ toast('Export needs Chrome, Edge or Firefox on desktop'); return; }
   pause();
-  const mime = pickMime(), ext = mime.includes('mp4') ? 'MP4' : 'WebM';
+  const fast = await fastExportSupport(S.res);
+  const rtOK = !!(window.MediaRecorder && cv.captureStream);
+  if(!fast && !rtOK){ toast('This browser can\'t export video. Try Chrome, Edge or Safari 17+.', 5000); return; }
+  const mime = fast ? '' : pickMime(), ext = fast ? 'MP4' : (mime.includes('mp4') ? 'MP4' : 'WebM');
   const card = $('#expCard');
-  card.innerHTML = `<h3>Export video</h3><p>Renders your timeline in real time to a ${ext} file.</p>
+  card.innerHTML = `<h3>Export video</h3><p>${fast ? 'Fast export: renders frame by frame, usually several times faster than real time.' : 'Renders your timeline in real time to a ' + ext + ' file.'}</p>
     <div class="ctl"><label><span>Resolution</span></label><div class="seg" id="expRes"><button data-v="720" class="${S.res===720?'on':''}">720p</button><button data-v="1080" class="${S.res===1080?'on':''}">1080p</button></div></div>
-    <label class="check"><input type="checkbox" id="expHear" checked> Play audio while rendering</label>
+    ${fast ? '' : '<label class="check"><input type="checkbox" id="expHear" checked> Play audio while rendering</label>'}
     ${loopValid() ? `<label class="check"><input type="checkbox" id="expLoop"${S.loop.on ? ' checked' : ''}> Export only the loop section (${fmt(S.loop.a)} – ${fmt(S.loop.b)})</label>` : ''}
     <div class="stat"><span>Length</span><b id="expLen">${fmt(projectEnd())}</b></div>
     <div class="stat"><span>Format</span><b>${ext} · ${S.aspect} · 30 fps</b></div>
-    <p class="hint" style="margin-top:10px">Keep this tab open and visible while it renders — rendering takes as long as the video.</p>
+    <p class="hint" style="margin-top:10px">${fast ? 'Keep this tab open while it renders.' : 'Keep this tab open and visible while it renders — rendering takes as long as the video.'}</p>
     <div class="actions"><button class="btn" id="expCancel">Cancel</button><button class="btn primary" id="expGo">Render</button></div>`;
   card.querySelectorAll('#expRes button').forEach(b => b.onclick = () => { card.querySelectorAll('#expRes button').forEach(x => x.classList.remove('on')); b.classList.add('on'); S.res = +b.dataset.v; resizeCanvas(); });
+  const fmtLine = card.querySelectorAll('.stat b')[1];
   const lenUpd = () => { const lc = $('#expLoop'); $('#expLen').textContent = fmt(lc && lc.checked ? S.loop.b - S.loop.a : projectEnd()); };
   if($('#expLoop')){ $('#expLoop').onchange = lenUpd; lenUpd(); }
-  $('#expCancel').onclick = closeModal; $('#expGo').onclick = () => runExport(mime, $('#expHear').checked, !!($('#expLoop') && $('#expLoop').checked));
+  $('#expCancel').onclick = closeModal;
+  $('#expGo').onclick = async () => {
+    const onlyLoop = !!($('#expLoop') && $('#expLoop').checked);
+    const cfg = fast ? await fastExportSupport(S.res) : null; // re-check: resolution may have changed
+    if(cfg) runFastExport(cfg, onlyLoop);
+    else if(rtOK) runExport(mime || pickMime(), $('#expHear') ? $('#expHear').checked : true, onlyLoop);
+    else toast('This resolution can\'t be encoded in this browser — try 720p');
+  };
+  void fmtLine;
   $('#expModal').classList.add('on');
 }
 function closeModal(){ $('#expModal').classList.remove('on'); }
@@ -1542,6 +1560,165 @@ async function runExport(mime, hear, onlyLoop){
   seek(start); syncMedia(); await sleep(450); // let every first frame land
   mr.start(250); play();
 }
+/* ---------- fast export: WebCodecs frame-by-frame render → MP4 ---------- */
+let muxerP = null, mbP = null;
+function loadMediabunny(){ if(!mbP) mbP = import('./lib/mediabunny.min.mjs').catch(e => { mbP = null; throw e; }); return mbP; }
+function loadMuxer(){
+  if(window.Mp4Muxer) return Promise.resolve(window.Mp4Muxer);
+  if(!muxerP) muxerP = new Promise((res, rej) => { const sc = document.createElement('script'); sc.src = 'lib/mp4-muxer.js'; sc.onload = () => res(window.Mp4Muxer); sc.onerror = () => { muxerP = null; rej(new Error('could not load the MP4 writer')); }; document.head.append(sc); });
+  return muxerP;
+}
+const fastCfgCache = new Map();
+async function fastExportSupport(res){
+  // checks this browser can encode H.264 video plus AAC or Opus audio with WebCodecs
+  if(!(window.VideoEncoder && window.AudioEncoder && window.VideoFrame && window.AudioData && window.OfflineAudioContext)) return null;
+  const W = cv.width, H = cv.height, key = `${W}x${H}`;
+  if(fastCfgCache.has(key)) return fastCfgCache.get(key);
+  let cfg = null;
+  try {
+    const bitrate = Math.max(W, H) >= 1900 ? 12e6 : 6e6;
+    let v = null;
+    for(const codec of ['avc1.640028', 'avc1.4d0028', 'avc1.42002a', 'avc1.640033', 'avc1.42001f']){
+      const c = { codec, width:W, height:H, bitrate, framerate:FPS, avc:{ format:'avc' } };
+      const r = await VideoEncoder.isConfigSupported(c).catch(() => null);
+      if(r && r.supported){ v = c; break; }
+    }
+    let a = null;
+    for(const [codec, mux] of [['mp4a.40.2', 'aac'], ['opus', 'opus']]){
+      const c = { codec, sampleRate:48000, numberOfChannels:2, bitrate:192000 };
+      const r = await AudioEncoder.isConfigSupported(c).catch(() => null);
+      if(r && r.supported){ a = { ...c, mux }; break; }
+    }
+    if(v && a) cfg = { v, a };
+  } catch(e){ cfg = null; }
+  fastCfgCache.set(key, cfg); void res;
+  return cfg;
+}
+function seekExact(v, t){
+  return new Promise(res => {
+    if(v.readyState >= 2 && !v.seeking && Math.abs(v.currentTime - t) < 0.0005){ res(); return; }
+    let done = false; const fin = () => { if(done) return; done = true; v.removeEventListener('seeked', fin); clearTimeout(to); res(); };
+    const to = setTimeout(fin, 3000);
+    v.addEventListener('seeked', fin); v.currentTime = t;
+  });
+}
+async function renderAudioMix(start, end, onStatus){
+  const SR = 48000, len = Math.max(1, Math.ceil((end - start) * SR));
+  const oc = new OfflineAudioContext(2, len, SR), bufs = new Map();
+  const clips = S.clips.filter(c => hasSource(c) && !S.tracks[c.track].mute && c.start < end && c.start + c.dur > start);
+  for(const c of clips){
+    const m = S.media.get(c.mediaId); if(!m || !m.file) continue;
+    if(!bufs.has(m.id)){ onStatus && onStatus(`Preparing audio · ${m.name}`); bufs.set(m.id, await oc.decodeAudioData(await m.file.arrayBuffer()).catch(() => null)); }
+    const buf = bufs.get(m.id); if(!buf) continue;
+    const cs = Math.max(c.start, start), ce = Math.min(c.start + c.dur, end);
+    const src = oc.createBufferSource(); src.buffer = buf; src.playbackRate.value = c.speed;
+    const g = oc.createGain(); src.connect(g); g.connect(oc.destination);
+    // gain envelope sampled at 100 Hz covers volume, fades (and later keyframes)
+    const n = Math.max(2, Math.ceil((ce - cs) * 100)), curve = new Float32Array(n);
+    for(let i = 0; i < n; i++) curve[i] = clipGain(c, cs + (ce - cs) * i / (n - 1));
+    g.gain.setValueCurveAtTime(curve, cs - start, Math.max(0.01, ce - cs));
+    src.start(cs - start, Math.max(0, c.in + (cs - c.start) * c.speed), (ce - cs) * c.speed);
+  }
+  return oc.startRendering();
+}
+async function runFastExport(cfg, onlyLoop){
+  const start = onlyLoop ? S.loop.a : 0, end = onlyLoop ? Math.min(S.loop.b, projectEnd()) : projectEnd();
+  const total = Math.max(1, Math.round((end - start) * FPS));
+  const card = $('#expCard');
+  card.innerHTML = `<h3>Rendering…</h3><p id="expSub">Preparing</p><div class="bar"><i id="expBar"></i></div><div class="hint" id="expPct">0%</div><div class="actions"><button class="btn" id="expStop">Cancel</button></div>`;
+  const job = { cancelled:false }; exp = null;
+  $('#expStop').onclick = () => { job.cancelled = true; };
+  const status = t => { const e = $('#expSub'); if(e) e.textContent = t; };
+  pause(); exporting = true; offline = true;
+  const t0 = performance.now(), savedT = S.t;
+  let venc = null, aenc = null;
+  try {
+    const { Muxer, ArrayBufferTarget } = await loadMuxer();
+    const W = cv.width, H = cv.height;
+    const muxer = new Muxer({ target:new ArrayBufferTarget(), fastStart:'in-memory', firstTimestampBehavior:'offset',
+      video:{ codec:'avc', width:W, height:H, frameRate:FPS }, audio:{ codec:cfg.a.mux, numberOfChannels:2, sampleRate:48000 } });
+    let encErr = null;
+    // audio first (it's quick): mix everything offline, then encode
+    status('Mixing audio…');
+    const mix = await renderAudioMix(start, end, status);
+    if(job.cancelled) throw new Error('cancelled');
+    aenc = new AudioEncoder({ output:(ch, meta) => muxer.addAudioChunk(ch, meta), error:e => encErr = e });
+    aenc.configure({ codec:cfg.a.codec, sampleRate:48000, numberOfChannels:2, bitrate:cfg.a.bitrate });
+    const L = mix.getChannelData(0), R = mix.getChannelData(1), FR = 1024;
+    for(let i = 0; i < mix.length; i += FR){
+      const n = Math.min(FR, mix.length - i), data = new Float32Array(n * 2);
+      data.set(L.subarray(i, i + n), 0); data.set(R.subarray(i, i + n), n);
+      const ad = new AudioData({ format:'f32-planar', sampleRate:48000, numberOfFrames:n, numberOfChannels:2, timestamp:Math.round(i / 48000 * 1e6), data });
+      aenc.encode(ad); ad.close();
+    }
+    await aenc.flush();
+    // video: step through every frame, wait for each video to land exactly, draw, encode
+    venc = new VideoEncoder({ output:(ch, meta) => muxer.addVideoChunk(ch, meta), error:e => encErr = e });
+    venc.configure(cfg.v);
+    // decode each video clip straight through (much faster than seeking a <video> per frame)
+    status('Preparing video…');
+    const feeds = new Map(), inputs = [];
+    const MB = await loadMediabunny().catch(() => null);
+    if(MB){
+      for(const c of S.clips){
+        if(c.type !== 'video' || S.tracks[c.track].hide || c.start >= end || c.start + c.dur <= start) continue;
+        const m = S.media.get(c.mediaId); if(!m || !m.file) continue;
+        try {
+          const input = new MB.Input({ source:new MB.BlobSource(m.file), formats:MB.ALL_FORMATS });
+          const track = await input.getPrimaryVideoTrack();
+          if(!track || !(await track.canDecode())) throw new Error('cannot decode');
+          const ts = [];
+          for(let i = 0; i < total; i++){ const t = start + i / FPS; if(t >= c.start && t < c.start + c.dur) ts.push(c.in + (t - c.start) * c.speed); }
+          feeds.set(c.id, new MB.CanvasSink(track, { poolSize:3 }).canvasesAtTimestamps(ts)); inputs.push(input);
+        } catch(e){ /* falls back to seeking this clip */ }
+      }
+    }
+    job.cleanup = () => { for(const it of feeds.values()) try { it.return(); } catch(_){} for(const i of inputs) try { i.dispose && i.dispose(); } catch(_){} };
+    status(`Rendering ${W}×${H} video…`);
+    for(let i = 0; i < total; i++){
+      if(job.cancelled) throw new Error('cancelled');
+      if(encErr) throw encErr;
+      const t = start + i / FPS; S.t = t;
+      const waits = [], fo = new Map();
+      for(const c of S.clips){
+        if(c.type !== 'video' || !(t >= c.start && t < c.start + c.dur) || S.tracks[c.track].hide) continue;
+        const it = feeds.get(c.id);
+        if(it){ waits.push(it.next().then(r => { if(r.value) fo.set(c.id, r.value.canvas); })); continue; }
+        const e = ensureEl(c); if(!e) continue;
+        if(!e.el.paused) e.el.pause();
+        waits.push(seekExact(e.el, c.in + (t - c.start) * c.speed));
+      }
+      if(waits.length) await Promise.all(waits);
+      frameOverride = fo; draw(); frameOverride = null;
+      const vf = new VideoFrame(cv, { timestamp:Math.round(i * 1e6 / FPS), duration:Math.round(1e6 / FPS) });
+      venc.encode(vf, { keyFrame:i % (FPS * 2) === 0 }); vf.close();
+      while(venc.encodeQueueSize > 6) await sleep(1);
+      if(i % 5 === 0){
+        const p = (i + 1) / total, speed = ((i + 1) / FPS) / ((performance.now() - t0) / 1000);
+        $('#expBar').style.width = (p * 100).toFixed(1) + '%';
+        $('#expPct').textContent = `${Math.round(p * 100)}% · ${fmt(i / FPS)} of ${fmt(total / FPS)} · ${speed.toFixed(1)}× real time`;
+        if(i % 30 === 0) await sleep(0); // keep the page responsive
+      }
+    }
+    await venc.flush(); if(encErr) throw encErr;
+    job.cleanup && job.cleanup();
+    muxer.finalize();
+    const blob = new Blob([muxer.target.buffer], { type:'video/mp4' });
+    const secs = (performance.now() - t0) / 1000;
+    finishFast(savedT);
+    showResult(blob, 'mp4');
+    const pe = $('#expCard p'); if(pe) pe.textContent += ` · rendered in ${fmtS(secs)} (${((end - start) / secs).toFixed(1)}× real time)`;
+  } catch(e){
+    job.cleanup && job.cleanup();
+    finishFast(savedT);
+    try { venc && venc.state !== 'closed' && venc.close(); } catch(_){}
+    try { aenc && aenc.state !== 'closed' && aenc.close(); } catch(_){}
+    if(e && e.message === 'cancelled'){ closeModal(); toast('Export cancelled'); return; }
+    closeModal(); toast('Export failed: ' + esc((e && e.message) || String(e)), 6000);
+  }
+}
+function finishFast(t){ exporting = false; offline = false; frameOverride = null; S.t = t; }
+
 function showResult(blob, ext){
   const url = URL.createObjectURL(blob), mb = (blob.size / 1048576).toFixed(1);
   const name = `framecut-${new Date().toISOString().slice(0,16).replace(/[:T]/g, '-')}.${ext}`;

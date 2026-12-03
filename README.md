@@ -14,4 +14,4 @@ A video editor that runs in your browser — timeline editing, text and captions
 Your clips never leave your computer: everything — editing, AI voice, export — runs locally in the browser.
 
 ## Credits
-AI voice: [Kokoro-82M](https://github.com/hexgrad/kokoro) (Apache-2.0), [onnxruntime-web](https://github.com/microsoft/onnxruntime) (MIT), text processing adapted from [kokoro-js](https://github.com/hexgrad/kokoro) and [phonemizer](https://github.com/xenova/phonemizer) (Apache-2.0, includes espeak-ng, GPL-3.0).
+Fast export: [mediabunny](https://github.com/Vanilagy/mediabunny) (MPL-2.0) and [mp4-muxer](https://github.com/Vanilagy/mp4-muxer) (MIT). AI voice: [Kokoro-82M](https://github.com/hexgrad/kokoro) (Apache-2.0), [onnxruntime-web](https://github.com/microsoft/onnxruntime) (MIT), text processing adapted from [kokoro-js](https://github.com/hexgrad/kokoro) and [phonemizer](https://github.com/xenova/phonemizer) (Apache-2.0, includes espeak-ng, GPL-3.0).
