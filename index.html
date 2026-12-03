@@ -242,11 +242,24 @@ input[type=color]{width:34px;height:28px;border:1px solid var(--line2);border-ra
         <p class="hint" id="binHint">Imported clips appear here. Drag them onto the timeline, or hover and press <b>+</b>.</p>
       </div>
       <div class="pbody" id="tab-text" hidden>
+        <div class="sect ai"><h4>Auto captions</h4>
+          <div class="ctl"><label><span>Listen to</span></label><select id="acSource"><option value="voice">Voice &amp; video audio (skip Music track)</option><option value="all">All audio, including music</option><option value="selected">Selected clips only</option></select></div>
+          <div class="ctl"><label><span>Style</span></label><div class="seg" id="acStyle"><button data-v="highlight" class="on">Highlight</button><button data-v="pop">Pop</button><button data-v="plain">Plain</button></div></div>
+          <div class="row2">
+            <div class="ctl"><label><span>Language</span></label><select id="acLang"><option value="english">English</option><option value="auto">Auto-detect</option><option value="spanish">Spanish</option><option value="french">French</option><option value="german">German</option><option value="portuguese">Portuguese</option><option value="italian">Italian</option><option value="hindi">Hindi</option></select></div>
+            <div class="ctl"><label><span>Accuracy</span></label><div class="seg" id="acModel"><button data-v="fast" class="on" title="Whisper tiny · 40 MB">Fast</button><button data-v="accurate" title="Whisper base · 80 MB">Best</button></div></div>
+          </div>
+          <label class="check"><input type="checkbox" id="acReplace" checked> Replace earlier auto captions</label>
+          <button class="btn primary" id="acGo" style="width:100%;justify-content:center"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 11h3M13 11h4M7 15h6M15 15h2"/></svg><span>Generate captions</span></button>
+          <div class="aistat" id="acStat" hidden><div class="bar"><i id="acBar"></i></div><span id="acStatTxt"></span></div>
+          <p class="hint" style="margin-top:9px">Transcribes speech on your device — nothing is uploaded. The first run downloads the speech model (40 MB, or 80 MB for Best), then it's cached.</p>
+        </div>
         <div class="sect"><h4>Add text at playhead</h4>
           <button class="preset" data-tp="title"><div class="pv" style="font-family:Anton">BIG TITLE</div><small>Bold title · pop in</small></button>
           <button class="preset" data-tp="caption"><div class="pv" style="font-family:Poppins;font-weight:800;font-size:17px">caption style</div><small>Social caption · outline</small></button>
           <button class="preset" data-tp="lower"><div class="pv" style="font-family:Inter;font-weight:700;font-size:15px;background:#000;display:inline-block;padding:3px 8px;border-radius:4px">Lower third</div><br><small>Boxed label · slide up</small></button>
           <button class="preset" data-tp="meme"><div class="pv" style="font-family:Bebas Neue;font-size:24px">TOP MEME TEXT</div><small>Meme top text · no animation</small></button>
+          <button class="preset" data-tp="karaoke"><div class="pv" style="font-family:Poppins;font-weight:800;font-size:17px">word by <span style="color:#ffd24d">word</span></div><small>Highlights each word in time</small></button>
           <button class="preset" data-tp="type"><div class="pv" style="font-family:'Permanent Marker';font-size:18px">typewriter…</div><small>Handwritten · types on</small></button>
         </div>
       </div>
@@ -470,6 +483,7 @@ const TEXT_PRESETS = {
   caption: { text:'when the code works on the first try', font:'Poppins', size:52, color:'#ffffff', stroke:'#000000', strokeW:7, box:false, y:0.28, anim:'pop' },
   lower:   { text:'Your Name · Creator', font:'Inter', size:40, color:'#ffffff', stroke:'#000000', strokeW:0, box:true, boxColor:'#111111', y:0.34, anim:'slide' },
   meme:    { text:'TOP TEXT', font:'Bebas Neue', size:96, color:'#ffffff', stroke:'#000000', strokeW:8, box:false, y:-0.38, anim:'none' },
+  karaoke: { text:'every word lights up as it is spoken', font:'Poppins', size:54, color:'#ffffff', stroke:'#000000', strokeW:7, box:false, y:0.28, anim:'karaoke', hl:'#ffd24d' },
   type:    { text:'and then this happened…', font:'Permanent Marker', size:58, color:'#ffd24d', stroke:'#000000', strokeW:5, box:false, y:0, anim:'type' },
 };
 const FONT_W = { 'Anton':400, 'Bebas Neue':400, 'Poppins':800, 'Inter':700, 'Permanent Marker':400, 'Playfair Display':700 };
@@ -629,7 +643,25 @@ function drawText(c){
     const px = fs * 0.35, py = fs * 0.2; g.fillStyle = c.boxColor;
     g.beginPath(); (g.roundRect ? g.roundRect(-maxW/2 - px, -totalH/2 - py, maxW + px*2, totalH + py*2, fs*0.18) : g.rect(-maxW/2 - px, -totalH/2 - py, maxW + px*2, totalH + py*2)); g.fill();
   }
-  lines.forEach((l, i) => {
+  if(c.anim === 'karaoke'){
+    // word-by-word highlight: the current word changes colour and pops slightly; timing follows word length
+    const all = lines.map(l => l.split(' ')), weights = [];
+    for(const ws of all) for(const w of ws) weights.push(w.length + 1);
+    const tot = weights.reduce((a, b) => a + b, 0) || 1, target = clamp(local / c.dur, 0, 0.9999) * tot;
+    let acc = 0, cur = 0; for(let k = 0; k < weights.length; k++){ if(target < acc + weights[k]){ cur = k; break; } acc += weights[k]; cur = k; }
+    const space = Math.max(g.measureText(' ').width, fs * 0.3); g.textAlign = 'left'; g.lineJoin = 'round'; g.miterLimit = 2;
+    let k = 0;
+    all.forEach((ws, i) => {
+      const y = -totalH/2 + lh * (i + 0.5), lw = ws.reduce((t, w) => t + g.measureText(w).width, 0) + space * (ws.length - 1); let x = -lw/2;
+      for(const w of ws){
+        const ww = g.measureText(w).width, on = k === cur;
+        g.save(); g.translate(x + ww/2, y); if(on) g.scale(1.1, 1.1);
+        if(c.strokeW > 0){ g.lineWidth = c.strokeW * u * 2; g.strokeStyle = c.stroke; g.strokeText(w, -ww/2, 0); }
+        g.fillStyle = on ? (c.hl || '#ffd24d') : c.color; g.fillText(w, -ww/2, 0); g.restore();
+        x += ww + space; k++;
+      }
+    });
+  } else lines.forEach((l, i) => {
     const y = -totalH/2 + lh * (i + 0.5);
     if(c.strokeW > 0){ g.lineJoin = 'round'; g.miterLimit = 2; g.lineWidth = c.strokeW * u * 2; g.strokeStyle = c.stroke; g.strokeText(l, 0, y); }
     g.fillStyle = c.color; g.fillText(l, 0, y);
@@ -1176,7 +1208,8 @@ function renderInspector(){
     s.append(ctlCheck('Background box', c.box, v => { c.box = v; renderInspector(); }));
     if(c.box) s.append(ctlColor('Box colour', c.boxColor, v => c.boxColor = v));
     const an = section(body, 'Animation');
-    an.append(ctlSeg(null, c.anim, [['none','None'],['pop','Pop'],['fade','Fade'],['slide','Slide'],['type','Type']], v => { pushUndo(); c.anim = v; }));
+    an.append(ctlSeg(null, c.anim, [['none','None'],['pop','Pop'],['fade','Fade'],['slide','Slide'],['type','Type'],['karaoke','Words']], v => { pushUndo(); c.anim = v; if(v === 'karaoke' && !c.hl) c.hl = '#ffd24d'; renderInspector(); }));
+    if(c.anim === 'karaoke') an.append(ctlColor('Highlight colour', c.hl || '#ffd24d', v => c.hl = v));
   }
 
   if(c.type === 'video' || c.type === 'image'){
@@ -1361,6 +1394,79 @@ $('#voIn').onchange = async e => {
   try { const m = await importFile(f); if(m){ pushUndo(); const c = newClip(m, 'A1', S.t); c.type = 'audio'; S.clips.push(c); select(c.id); } }
   catch(err){ toast("Couldn't read that audio file"); }
 };
+
+/* ---------- auto captions (Whisper in a worker) ---------- */
+let asrW = null, acBusy = false;
+const asrJobs = new Map();
+function asrWorker(){
+  if(asrW) return asrW;
+  asrW = new Worker('lib/asr/worker.js', { type:'module' });
+  asrW.onmessage = ({ data:m }) => {
+    if(m.type === 'progress') acStatus(`Downloading speech model · ${Math.round(m.loaded/1048576)} of ${Math.round(m.total/1048576)} MB`, m.loaded / m.total);
+    else if(m.type === 'status') acStatus(m.text, null);
+    else if(m.type === 'step') acStatus(m.n > 1 ? `Listening… part ${m.i + 1} of ${m.n}` : 'Listening…', m.i / m.n);
+    else if(m.type === 'done'){ const j = asrJobs.get(m.id); if(j){ asrJobs.delete(m.id); j.res(m.segs); } }
+    else if(m.type === 'error'){ const j = asrJobs.get(m.id); if(j){ asrJobs.delete(m.id); j.rej(new Error(m.message)); } }
+  };
+  asrW.onerror = e => { e.preventDefault && e.preventDefault(); asrJobs.forEach(j => j.rej(new Error('The speech engine could not start in this browser'))); asrJobs.clear(); asrW = null; };
+  return asrW;
+}
+function acStatus(text, p){
+  const w = $('#acStat'); if(!text){ w.hidden = true; return; }
+  w.hidden = false; $('#acStatTxt').textContent = text;
+  if(p != null) $('#acBar').style.width = Math.round(clamp(p, 0, 1) * 100) + '%';
+}
+const segVal = id => ($(`#${id} button.on`) || {}).dataset?.v;
+function captionStyle(style){
+  const v = S.aspect === '9:16';
+  if(style === 'plain') return { font:'Inter', size:v ? 44 : 38, color:'#ffffff', stroke:'#000000', strokeW:0, box:true, boxColor:'#000000', y:v ? 0.3 : 0.38, anim:'none' };
+  if(style === 'pop') return { ...TEXT_PRESETS.caption, y:v ? 0.18 : 0.3, size:v ? 58 : 52 };
+  return { ...TEXT_PRESETS.karaoke, y:v ? 0.18 : 0.3, size:v ? 60 : 54 };
+}
+async function autoCaptions(){
+  if(acBusy) return;
+  if(!window.OfflineAudioContext){ toast('This browser can\'t read audio for captions'); return; }
+  const source = $('#acSource').value, style = segVal('acStyle') || 'highlight', model = segVal('acModel') || 'fast';
+  const lang = $('#acLang').value, replace = $('#acReplace').checked;
+  let filter, start = 0, end = projectEnd();
+  if(source === 'selected'){
+    const sel = selectedClips().filter(hasSource);
+    if(!sel.length){ toast('Select the clips you want captioned (video or audio) first'); return; }
+    const ids = new Set(sel.map(c => c.id)); filter = c => ids.has(c.id);
+    start = Math.min(...sel.map(c => c.start)); end = Math.max(...sel.map(c => c.start + c.dur));
+  } else if(source === 'voice') filter = c => c.track !== 'A2';
+  const has = S.clips.some(c => hasSource(c) && !S.tracks[c.track].mute && (!filter || filter(c)));
+  if(!has || end <= start){ toast('There\'s no audio to caption yet — add a video or voiceover first'); return; }
+  acBusy = true; $('#acGo').disabled = true; $('#acGo span').textContent = 'Working…';
+  const t0 = performance.now();
+  try {
+    acStatus('Reading audio…', 0);
+    const mix = await renderAudioMix(start, end, txt => acStatus(txt, null), { sr:16000, ch:1, filter });
+    const audio = mix.getChannelData(0).slice();
+    const id = uid();
+    const segs = await new Promise((res, rej) => { asrJobs.set(id, { res, rej }); asrWorker().postMessage({ type:'transcribe', id, audio, model, language:lang, hub:new URLSearchParams(location.search).get('asrHub') || undefined }, [audio.buffer]); });
+    if(!segs.length){ acStatus(''); toast('No speech found in that audio'); return; }
+    pushUndo();
+    if(replace) S.clips = S.clips.filter(c => !c.autoCap);
+    const st = captionStyle(style), made = [];
+    for(const sg of segs){
+      const a = start + sg.start, b = start + sg.end, chunks = captionChunks(sg.text), chars = chunks.reduce((x, y) => x + y.length, 0) || 1;
+      let t = a;
+      chunks.forEach((ch, k) => {
+        const d = k === chunks.length - 1 ? b - t : (b - a) * ch.length / chars;
+        const c = { id:uid(), type:'text', track:'T1', start:t, dur:Math.max(0.25, d), x:0, opacity:1, fadeIn:0, fadeOut:0, boxColor:'#000000', hl:'#ffd24d', ...st, text:ch, name:ch, autoCap:true };
+        S.clips.push(c); made.push(c); t += d;
+      });
+    }
+    S.sel = null; renderTimeline(); renderInspector();
+    acStatus(`Done · ${made.length} captions in ${fmtS((performance.now() - t0) / 1000)}`, 1);
+    setTimeout(() => { if(!acBusy) acStatus(''); }, 5000);
+    toast(`Added ${made.length} captions — click any caption to fix a word`);
+  } catch(e){ acStatus(''); toast('Auto captions failed: ' + esc(e.message), 6000); }
+  finally { acBusy = false; $('#acGo').disabled = false; $('#acGo span').textContent = 'Generate captions'; }
+}
+document.querySelectorAll('#acStyle button, #acModel button').forEach(b => b.onclick = () => { b.parentNode.querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b)); });
+$('#acGo').onclick = autoCaptions;
 
 /* ---------- AI voiceover (Kokoro TTS in a worker) ---------- */
 const VOICES = [
@@ -1602,10 +1708,10 @@ function seekExact(v, t){
     v.addEventListener('seeked', fin); v.currentTime = t;
   });
 }
-async function renderAudioMix(start, end, onStatus){
-  const SR = 48000, len = Math.max(1, Math.ceil((end - start) * SR));
-  const oc = new OfflineAudioContext(2, len, SR), bufs = new Map();
-  const clips = S.clips.filter(c => hasSource(c) && !S.tracks[c.track].mute && c.start < end && c.start + c.dur > start);
+async function renderAudioMix(start, end, onStatus, opts = {}){
+  const SR = opts.sr || 48000, CH = opts.ch || 2, len = Math.max(1, Math.ceil((end - start) * SR));
+  const oc = new OfflineAudioContext(CH, len, SR), bufs = new Map();
+  const clips = S.clips.filter(c => hasSource(c) && !S.tracks[c.track].mute && c.start < end && c.start + c.dur > start && (!opts.filter || opts.filter(c)));
   for(const c of clips){
     const m = S.media.get(c.mediaId); if(!m || !m.file) continue;
     if(!bufs.has(m.id)){ onStatus && onStatus(`Preparing audio · ${m.name}`); bufs.set(m.id, await oc.decodeAudioData(await m.file.arrayBuffer()).catch(() => null)); }
