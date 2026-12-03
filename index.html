@@ -339,7 +339,9 @@ input[type=color]{width:34px;height:28px;border:1px solid var(--line2);border-ra
       <button class="btn ghost toggle" id="loopBtn" title="Loop playback of a section (L). Shift+drag on the ruler to mark it; I / O set in and out at the playhead"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 2l4 4-4 4"/><path d="M3 11V9a3 3 0 0 1 3-3h15M7 22l-4-4 4-4"/><path d="M21 13v2a3 3 0 0 1-3 3H3"/></svg><span>Loop</span></button>
       <span class="looplbl" id="loopLbl"></span>
       <div class="sep"></div>
-      <button class="btn ghost" id="snapBtn" title="Toggle snapping"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 3v7a6 6 0 0 0 12 0V3M6 7h4M14 7h4"/></svg><span>Snap on</span></button>
+      <button class="btn ghost toggle on" id="magBtn" title="Magnetic main track: clips on Main stay packed with no gaps; overlays, text and voiceovers move with them (Music stays put)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 3v8a6 6 0 0 0 12 0V3"/><path d="M6 7h4M14 7h4"/></svg><span>Magnetic</span></button>
+      <button class="btn ghost" id="gapBtn" hidden title="Close every gap on the Main track once"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 12h6M14 12h6M10 8l4 4-4 4M14 8l-4 4 4 4"/></svg>Close gaps</button>
+      <button class="btn ghost" id="snapBtn" title="Toggle snapping"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 3v18M5 8l-3 4 3 4M19 8l3 4-3 4"/></svg><span>Snap on</span></button>
       <div class="sp"></div>
       <div class="zoom"><button class="btn ghost" id="fitBtn" title="Fit project to view">Fit</button>
         <svg viewBox="0 0 24 24" width="14" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M8 11h6M21 21l-5-5"/></svg>
@@ -393,7 +395,7 @@ const TRACKS = [
 ];
 const S = {
   media: new Map(), clips: [], sel: null, selSet: new Set(), t: 0, playing: false,
-  loop: { on:false, a:0, b:0 },
+  loop: { on:false, a:0, b:0 }, magnetic:true,
   pps: 60, snap: true, aspect: '16:9', res: 720, bg: '#000000',
   tracks: Object.fromEntries(TRACKS.map(t => [t.id, { mute:false, hide:false }])),
 };
@@ -408,7 +410,7 @@ const hasSource = c => c.type === 'video' || c.type === 'audio';
 const undoS = [], redoS = [];
 const snapshot = () => JSON.stringify(S.clips);
 function pushUndo(s = snapshot()){ undoS.push(s); if(undoS.length > 150) undoS.shift(); redoS.length = 0; updUndo(); }
-function restore(str){ S.clips = JSON.parse(str); if(S.sel && !byId(S.sel)) S.sel = null; syncEls(); renderTimeline(); renderInspector(); updUndo(); }
+function restore(str){ S.clips = JSON.parse(str); pendingAttach.clear(); rememberLayout(); if(S.sel && !byId(S.sel)) S.sel = null; syncEls(); renderTimeline(); renderInspector(); updUndo(); }
 function undo(){ if(!undoS.length) return; redoS.push(snapshot()); restore(undoS.pop()); }
 function redo(){ if(!redoS.length) return; undoS.push(snapshot()); restore(redoS.pop()); }
 function updUndo(){ $('#undoBtn').disabled = !undoS.length; $('#redoBtn').disabled = !redoS.length; }
@@ -516,7 +518,7 @@ function addMedia(m, track, start){
   if(!track || trackKind(track) !== kind) track = kind === 'audio' ? 'A2' : 'V1';
   if(start == null) start = kind === 'audio' ? S.t : trackEnd(track);
   pushUndo();
-  const c = newClip(m, track, start); S.clips.push(c); select(c.id);
+  const c = newClip(m, track, start); S.clips.push(c); if(track === 'V1') pendingAttach.set(c.id, new Set()); select(c.id);
   if(S.clips.length === 1) fitZoom();
 }
 
@@ -896,6 +898,7 @@ const ICON = {
   volOff:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M11 5 6 9H2v6h4l5 4zM22 9l-6 6M16 9l6 6"/></svg>',
 };
 function renderTimeline(){
+  packing = false; packV1();
   normalizeSel();
   const vw = tlScroll.clientWidth, end = projectEnd();
   const total = Math.max(end + 30, (vw - HEAD) / S.pps + 2);
@@ -1065,6 +1068,7 @@ rowsEl.addEventListener('pointerdown', e => {
   const orig = { ...c }, origKf = c.kf ? JSON.parse(JSON.stringify(c.kf)) : null, x0 = e.clientX, snap0 = snapshot(), cands = snapCandidates(c.id);
   const m = S.media.get(c.mediaId);
   const linked = c.ai ? S.clips.filter(x => x.capOf === c.id).map(x => ({ c:x, s:x.start })) : [];
+  const attached = mode === 'm' && c.track === 'V1' && S.magnetic ? S.clips.filter(o => RIPPLE_TRACKS.has(o.track) && o.start >= orig.start - 1e-6 && o.start < orig.start + orig.dur).map(o => ({ c:o, s:o.start })) : [];
   let moved = false;
   document.body.style.cursor = mode === 'm' ? 'grabbing' : 'ew-resize';
   const mv = ev => {
@@ -1076,6 +1080,7 @@ rowsEl.addEventListener('pointerdown', e => {
       const a = snapTo(ns, cands), b = snapTo(ns + orig.dur, cands);
       if(a != null) ns = a; else if(b != null) ns = b - orig.dur;
       c.start = Math.max(0, ns);
+      if(attached.length){ const dd = c.start - orig.start; for(const x of attached){ x.c.start = Math.max(0, x.s + dd); const n3 = clipNode(x.c.id); if(n3) layoutClip(n3, x.c); } }
       if(c.ai){ const dd = c.start - orig.start; for(const x of linked){ x.c.start = Math.max(0, x.s + dd); const n2 = clipNode(x.c.id); if(n2) layoutClip(n2, x.c); } }
       const under = document.elementFromPoint(ev.clientX, ev.clientY);
       const ul = under && under.closest('.lane');
@@ -1099,6 +1104,7 @@ rowsEl.addEventListener('pointerdown', e => {
   const up = () => {
     document.body.style.cursor = '';
     window.removeEventListener('pointermove', mv); window.removeEventListener('pointerup', up);
+    if(moved && mode === 'm' && c.track === 'V1') pendingAttach.set(c.id, new Set(attached.map(x => x.c.id)));
     if(moved){ renderTimeline(); renderInspector(); }
   };
   window.addEventListener('pointermove', mv); window.addEventListener('pointerup', up);
@@ -1145,9 +1151,71 @@ function groupMoveFrom(e, anchor){
   const up = () => {
     document.body.style.cursor = '';
     window.removeEventListener('pointermove', mv); window.removeEventListener('pointerup', up);
+    if(moved) for(const c of list) if(c.track === 'V1') pendingAttach.set(c.id, attachInside(c, list));
     if(moved){ renderTimeline(); renderInspector(); }
   };
   window.addEventListener('pointermove', mv); window.addEventListener('pointerup', up);
+}
+
+/* ---------- magnetic main track (ripple editing) ---------- */
+const RIPPLE_TRACKS = new Set(['V2', 'T1', 'A1']); // follow the main track; Music (A2) stays put
+let packing = false, lastLayout = new Map();
+const pendingAttach = new Map(); // V1 clips the user just moved → ids of items dragged along with them
+function rememberLayout(){ lastLayout = new Map(S.clips.filter(c => c.track === 'V1').map(c => [c.id, { s:c.start, d:c.dur }])); }
+function attachInside(c, pool){ return new Set(pool.filter(o => o.id !== c.id && RIPPLE_TRACKS.has(o.track) && o.start >= c.start - 1e-6 && o.start < c.start + c.dur).map(o => o.id)); }
+function packV1(force){
+  const done = r => { pendingAttach.clear(); rememberLayout(); return r; };
+  if(!(S.magnetic || force) || packing) return done(false);
+  const v1 = S.clips.filter(c => c.track === 'V1').sort((a, b) => (a.start + a.dur / 2) - (b.start + b.dur / 2));
+  if(!v1.length) return done(false);
+  let t = 0, changed = false; const ns = new Map();
+  for(const c of v1){ ns.set(c.id, t); if(Math.abs(t - c.start) > 1e-6) changed = true; t += c.dur; }
+  if(!changed) return done(false);
+  // map every other item using where the untouched main clips sat before this edit
+  const moved = new Set([...pendingAttach.keys()].filter(id => ns.has(id)));
+  const attachedBy = new Map(); for(const [id, set] of pendingAttach) for(const a of set) attachedBy.set(a, id);
+  const moves = [];
+  for(const c of v1){ if(moved.has(c.id)) continue; const o = lastLayout.get(c.id) || { s:c.start, d:c.dur }; moves.push({ a:o.s, b:o.s + o.d, d:ns.get(c.id) - o.s }); }
+  const deltaAt = x => {
+    if(!moves.length) return 0;
+    for(const m of moves) if(x >= m.a - 1e-6 && x < m.b) return m.d;
+    const after = moves.filter(m => m.a >= x).sort((p, q) => p.a - q.a)[0];
+    if(after) return after.d;
+    return moves.reduce((best, m) => m.b > best.b ? m : best, moves[0]).d;
+  };
+  const shifts = new Map();
+  for(const c of S.clips){
+    if(!RIPPLE_TRACKS.has(c.track) || c.capOf) continue;
+    const by = attachedBy.get(c.id), par = by && byId(by);
+    shifts.set(c.id, par && ns.has(par.id) ? ns.get(par.id) - par.start : deltaAt(c.start));
+  }
+  for(const c of S.clips) if(c.capOf){ const par = byId(c.capOf); shifts.set(c.id, par && shifts.has(par.id) ? shifts.get(par.id) : (shifts.has(c.id) ? shifts.get(c.id) : deltaAt(c.start))); }
+  for(const c of v1) c.start = ns.get(c.id);
+  for(const c of S.clips) if(shifts.has(c.id)) c.start = Math.max(0, c.start + shifts.get(c.id));
+  return done(true);
+}
+function setMagnetic(on){
+  S.magnetic = on;
+  $('#magBtn').classList.toggle('on', on); $('#gapBtn').hidden = on;
+  if(on){ const snap0 = snapshot(); if(packV1()){ pushUndo(snap0); toast('Magnetic on — gaps on the Main track closed'); } }
+  renderTimeline();
+}
+function closeGaps(){ const snap0 = snapshot(); if(packV1(true)){ pushUndo(snap0); renderTimeline(); toast('Gaps closed'); } else toast('No gaps to close on the Main track'); }
+// delete and pull later clips left (Shift+Delete, or plain Delete when magnetic)
+function rippleDelete(){
+  const list = selectedClips(); if(!list.length) return;
+  const ids = new Set(list.map(c => c.id));
+  pushUndo();
+  const removed = S.clips.filter(x => ids.has(x.id) || ids.has(x.capOf));
+  S.clips = S.clips.filter(x => !ids.has(x.id) && !ids.has(x.capOf));
+  for(const c of removed.filter(c => ids.has(c.id)).sort((a, b) => b.start - a.start)){
+    const end = c.start + c.dur;
+    for(const o of S.clips){
+      const follows = o.track === c.track || (c.track === 'V1' && RIPPLE_TRACKS.has(o.track));
+      if(follows && o.start >= end - 1e-6) o.start = Math.max(0, o.start - c.dur);
+    }
+  }
+  S.sel = null; syncEls(); renderTimeline(); renderInspector();
 }
 
 /* ---------- loop region ---------- */
@@ -1255,6 +1323,7 @@ function nudgeSel(dt){
   const minStart = Math.min(...list.map(c => c.start));
   const d = Math.max(dt, -minStart); if(!d) return true;
   pushUndo(); for(const c of list) c.start += d;
+  for(const c of list) if(c.track === 'V1') pendingAttach.set(c.id, attachInside(c, list));
   renderTimeline(); renderInspector(); return true;
 }
 function splitAtPlayhead(){
@@ -1288,6 +1357,7 @@ function duplicateSel(){
   const map = new Map(), copies = [];
   for(const c of list){ const d = { ...c, id:uid(), start:c.start + off }; if(c.kf) d.kf = JSON.parse(JSON.stringify(c.kf)); map.set(c.id, d.id); copies.push(d); }
   for(const d of copies){ if(d.capOf){ if(map.has(d.capOf)) d.capOf = map.get(d.capOf); else delete d.capOf; } S.clips.push(d); }
+  for(const d of copies) if(d.track === 'V1') pendingAttach.set(d.id, attachInside(d, copies));
   setSelection(copies.filter(d => S.selSet.has([...map].find(([, v]) => v === d.id)[0])).map(d => d.id), map.get(S.sel));
 }
 
@@ -1531,7 +1601,7 @@ function renderProjectPanel(root){
   const st = section(body, 'Summary');
   st.innerHTML += `<div class="stat"><span>Length</span><b>${fmt(projectEnd())}</b></div><div class="stat"><span>Clips</span><b>${S.clips.length}</b></div><div class="stat"><span>Media files</span><b>${S.media.size}</b></div>`;
   const kb = section(body, 'Shortcuts');
-  kb.innerHTML += `<div class="kbd"><span>Space</span><span>Play / pause</span><span>S</span><span>Split at playhead</span><span>Del</span><span>Delete clip</span><span>Ctrl A</span><span>Select all clips</span><span>Shift click</span><span>Add / remove from selection</span><span>Drag empty space</span><span>Box-select clips</span><span>Alt ← →</span><span>Nudge selection</span><span>L</span><span>Loop on / off</span><span>I / O</span><span>Loop in / out at playhead</span><span>Shift drag ruler</span><span>Draw loop section</span><span>Ctrl D</span><span>Duplicate</span><span>Ctrl Z</span><span>Undo (Shift for redo)</span><span>← →</span><span>Step 1 frame (Shift: 1s)</span><span>Ctrl scroll</span><span>Zoom timeline</span><span>T</span><span>Add text</span></div>`;
+  kb.innerHTML += `<div class="kbd"><span>Space</span><span>Play / pause</span><span>S</span><span>Split at playhead</span><span>Del</span><span>Delete clip</span><span>Ctrl A</span><span>Select all clips</span><span>Shift click</span><span>Add / remove from selection</span><span>Drag empty space</span><span>Box-select clips</span><span>Alt ← →</span><span>Nudge selection</span><span>L</span><span>Loop on / off</span><span>I / O</span><span>Loop in / out at playhead</span><span>Shift drag ruler</span><span>Draw loop section</span><span>Shift Del</span><span>Delete and close the gap</span><span>Ctrl D</span><span>Duplicate</span><span>Ctrl Z</span><span>Undo (Shift for redo)</span><span>← →</span><span>Step 1 frame (Shift: 1s)</span><span>Ctrl scroll</span><span>Zoom timeline</span><span>T</span><span>Add text</span></div>`;
 }
 
 /* ---------- preview direct manipulation ---------- */
@@ -2148,8 +2218,8 @@ function extOf(m){
   if(/^[a-z0-9]{2,5}$/.test(e) && e !== m.name.toLowerCase()) return e;
   return { video:'mp4', audio:'wav', image:'png' }[m.type];
 }
-function settings(){ return { aspect:S.aspect, res:S.res, bg:S.bg, tracks:S.tracks, pps:S.pps, loop:S.loop }; }
-function sig(){ return JSON.stringify([PJ.name, S.aspect, S.res, S.bg, S.tracks, S.loop, [...S.media.keys()], S.clips]); }
+function settings(){ return { aspect:S.aspect, res:S.res, bg:S.bg, tracks:S.tracks, pps:S.pps, loop:S.loop, magnetic:S.magnetic }; }
+function sig(){ return JSON.stringify([PJ.name, S.aspect, S.res, S.bg, S.tracks, S.loop, S.magnetic, [...S.media.keys()], S.clips]); }
 function setSaveStat(text, cls = ''){ const e = $('#saveStat'); e.textContent = text; e.className = 'savestat ' + cls; }
 function timeAgo(ms){
   const s = (Date.now() - ms) / 1000;
@@ -2206,7 +2276,7 @@ function applyName(n){ PJ.name = n || 'Untitled project'; $('#projName').value =
 async function newProject(){
   if(PJ.id && sig() !== PJ.lastSig) await saveProject().catch(() => {});
   resetEditor(); PJ.id = null; PJ.created = 0;
-  S.aspect = '16:9'; S.res = 720; S.bg = '#000000'; S.loop = { on:false, a:0, b:0 }; for(const t of Object.values(S.tracks)){ t.mute = false; t.hide = false; }
+  S.aspect = '16:9'; S.res = 720; S.bg = '#000000'; S.loop = { on:false, a:0, b:0 }; S.magnetic = true; $('#magBtn').classList.add('on'); $('#gapBtn').hidden = true; for(const t of Object.values(S.tracks)){ t.mute = false; t.hide = false; }
   resizeCanvas(); applyName('Untitled project');
   PJ.lastSig = sig(); setSaveStat('');
   renderBin(); renderTimeline(); renderInspector(); closeProjects();
@@ -2222,6 +2292,7 @@ async function openProject(id){
     const st = p.settings || {};
     S.aspect = st.aspect || '16:9'; S.res = st.res || 720; S.bg = st.bg || '#000000';
     S.loop = st.loop && typeof st.loop.a === 'number' ? { on:!!st.loop.on, a:st.loop.a, b:st.loop.b } : { on:false, a:0, b:0 };
+    S.magnetic = !!st.magnetic; $('#magBtn').classList.toggle('on', S.magnetic); $('#gapBtn').hidden = S.magnetic;
     if(st.tracks) for(const k of Object.keys(S.tracks)) if(st.tracks[k]) S.tracks[k] = { mute:!!st.tracks[k].mute, hide:!!st.tracks[k].hide };
     resizeCanvas();
     const missing = [];
@@ -2233,7 +2304,7 @@ async function openProject(id){
         await importFile(new File([blob], mm.name, { type:blob.type }), { id:mm.id, savedFile:mm.file, quiet:true });
       } catch(e){ missing.push(mm.name); }
     }
-    S.clips = p.clips || [];
+    S.clips = p.clips || []; pendingAttach.clear(); rememberLayout();
     PJ.lastSig = sig(); setSaveStat('Saved');
     renderBin(); renderInspector(); seek(0); if(st.pps) setZoom(st.pps, 0); else fitZoom(); tlScroll.scrollLeft = 0;
     try { localStorage.setItem('framecut.last', id); } catch(e){}
@@ -2324,6 +2395,8 @@ $('#stepBack').onclick = () => seek(S.t - 1/FPS);
 $('#stepFwd').onclick = () => seek(S.t + 1/FPS);
 $('#splitBtn').onclick = splitAtPlayhead;
 $('#selAllBtn').onclick = selectAll;
+$('#magBtn').onclick = () => setMagnetic(!S.magnetic);
+$('#gapBtn').onclick = closeGaps;
 $('#loopBtn').onclick = toggleLoop;
 $('#delBtn').onclick = deleteSel;
 $('#dupBtn').onclick = duplicateSel;
@@ -2345,7 +2418,7 @@ window.addEventListener('keydown', e => {
   else if(k === 'o' && !mod){ e.preventDefault(); setLoop(loopValid() && S.loop.a < S.t ? S.loop.a : Math.max(0, S.t - 5), S.t, true); }
   else if(k === 's' && !mod){ e.preventDefault(); splitAtPlayhead(); }
   else if(k === 't' && !mod){ e.preventDefault(); addText('title'); }
-  else if(k === 'delete' || k === 'backspace'){ e.preventDefault(); deleteSel(); }
+  else if(k === 'delete' || k === 'backspace'){ e.preventDefault(); (e.shiftKey ? rippleDelete : deleteSel)(); }
   else if(k === 'arrowleft' && e.altKey){ e.preventDefault(); nudgeSel(-(e.shiftKey ? 1 : 1/FPS)); }
   else if(k === 'arrowright' && e.altKey){ e.preventDefault(); nudgeSel(e.shiftKey ? 1 : 1/FPS); }
   else if(k === 'arrowleft'){ e.preventDefault(); seek(S.t - (e.shiftKey ? 1 : 1/FPS)); }
