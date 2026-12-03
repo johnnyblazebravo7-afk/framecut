@@ -6,6 +6,7 @@ A video editor that runs in your browser — timeline editing, text and captions
 
 - Import video, images and audio; trim, split, move, duplicate, undo
 - Titles and social captions with animations; filters, zoom motion, fades, speed and volume
+- 10 transitions between clips: dissolve, dip to black, flash, push, slide, zoom, whip pan, wipe, iris, glitch
 - AI voiceover with 11 American and British voices plus auto-synced captions
 - Auto captions from any speech (Whisper, on-device) with word-by-word highlight, pop or plain styles
 - Record your own voiceover with the microphone
